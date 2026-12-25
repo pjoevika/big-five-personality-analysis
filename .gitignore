@@ -1,0 +1,29 @@
+# Private respondent data and generated local files
+/private-data/*
+!/private-data/README.md
+*.RData
+*.rdata
+*.Rhistory
+*.rds
+*.Rproj.user/
+.Rproj.user/
+.Ruserdata
+*.ipynb_checkpoints/
+__pycache__/
+.venv/
+.DS_Store
+Thumbs.db
+/scripts/fig-*.png
+/scripts/personality-analysis.html
+/scripts/personality-analysis.pdf
+/scripts/personality-analysis_files/
+/scripts/personality-analysis_cache/
+
+# Also cover the project directory inside main.
+/big-five-main-folders/private-data/*
+!/big-five-main-folders/private-data/README.md
+/big-five-main-folders/scripts/fig-*.png
+/big-five-main-folders/scripts/personality-analysis.html
+/big-five-main-folders/scripts/personality-analysis.pdf
+/big-five-main-folders/scripts/personality-analysis_files/
+/big-five-main-folders/scripts/personality-analysis_cache/
