@@ -1,0 +1,13 @@
+metric,value
+respondents,145388.000000000
+raw_fields,40.000000000
+facet_scores,30.000000000
+discovery_n,101771.000000000
+validation_n,43617.000000000
+missing_facet_scores,0.000000000
+duplicate_identifiers,0.000000000
+duplicate_full_records,0.000000000
+duplicate_facet_profiles,1.000000000
+missing_country,140.000000000
+minimum_facet_score,10.000000000
+maximum_facet_score,50.000000000

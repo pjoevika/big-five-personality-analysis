@@ -1,0 +1,5 @@
+solution,dominant_domain_matches,facets,total_match_proportion,weak_facets,cross_loading_facets
+Unrotated PCA,10,30,0.333333333,0,25
+Varimax PCA,26,30,0.866666667,0,17
+Varimax EFA,27,30,0.900000000,0,16
+Oblimin EFA,28,30,0.933333333,0,13

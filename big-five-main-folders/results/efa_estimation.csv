@@ -1,0 +1,4 @@
+method,common_variance_share,relative_frobenius_error,min_uniqueness
+PCA-based,0.666261198,0.125438558,0.171554375
+Iterated PCA,0.602899413,0.091659188,0.172984128
+Gaussian ML,0.601824238,0.093886172,0.156353256

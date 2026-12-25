@@ -1,0 +1,1386 @@
+---
+title: "How Distinct Are the Big Five?"
+author: "Vika Permata Joe"
+date: "4 December 2026"
+output:
+  pdf_document:
+    latex_engine: xelatex
+  html_document:
+    toc: true
+    df_print: paged
+subtitle: A Multivariate Investigation of Personality Structure, Dimensionality, and
+  Interdependence
+fontsize: 12pt
+geometry: margin=1in
+---
+
+```{r setup, include=TRUE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE,
+  warning = TRUE, fig.align = "center", fig.width = 7,
+  fig.height = 4.5, out.width = "100%", dpi = 300)
+library(ggplot2)
+library(knitr)
+library(hexbin)
+set.seed(437)
+```
+
+# Research objective
+
+The project examines whether 30 IPIP-NEO-300 personality facets can be summarized by a small number of dimensions, whether the common factor structure corresponds to the theoretical Big Five, and how strongly interpersonal characteristics relate to emotional and self-regulatory characteristics. PCA, exploratory factor analysis (EFA), and canonical correlation analysis (CCA) address these questions. The CCA associations are checked on a held-out sample.
+
+# Data preparation and exploratory analysis
+
+## Data source and quality
+
+The supplied dataset contains facet scores derived from Johnson (2014). Each facet is a sum of ten keyed responses and ranges from 10 to 50. Demographic variables describe the sample but are excluded from the multivariate analysis.
+
+The responses were collected through voluntary online personality assessments between 31 January 2001 and 16 May 2011. The supplied dataset was constructed by retaining respondents who completed all 300 questionnaire items. Consequently, the absence of missing facet scores reflects the construction of the supplied analytical dataset rather than necessarily indicating an absence of incomplete responses in the original data collection.
+
+```{r data-import}
+# Use the authorized local dataset (not tracked in this repository).
+path <- "../private-data/johnson2014_ipip300_facets.csv"
+stopifnot(file.exists(path))
+personality <- read.csv(path, na.strings = c("NA", ""),
+                        stringsAsFactors = FALSE)
+dim(personality)
+
+# Order the 30 facets according to the scoring key.
+domain_order <- c("N", "E", "O", "A", "C")
+facet_codes <- paste0(rep(domain_order, each = 6), rep(1:6, 5))
+measure_vars <- grep("^[NEOAC][1-6]_", names(personality), value = TRUE)
+stopifnot(length(measure_vars) == 30,
+          setequal(sub("_.*", "", measure_vars), facet_codes))
+measure_vars <- measure_vars[match(facet_codes, sub("_.*", "", measure_vars))]
+facet_info <- data.frame(Facet = facet_codes, Variable = measure_vars,
+                         Domain = rep(domain_order, each = 6))
+kable(facet_info, caption = "Theoretical facet membership")
+```
+
+```{r data-quality}
+X_all <- as.matrix(personality[, measure_vars])
+stopifnot(is.numeric(X_all))
+quality <- data.frame(Variable = names(personality),
+                      Missing = colSums(is.na(personality)))
+kable(quality, row.names = FALSE, caption = "Missing values")
+c(Invalid_facet_scores = sum(!is.finite(X_all) |
+    X_all < 10 | X_all > 50 | X_all != floor(X_all), na.rm = TRUE),
+  Duplicate_IDs = sum(duplicated(personality$Respondent_ID)),
+  Duplicate_records = sum(duplicated(personality)),
+  Duplicate_facet_profiles = sum(duplicated(X_all, MARGIN = 1)))
+stopifnot(all(is.finite(X_all)), all(X_all >= 10 & X_all <= 50),
+          all(X_all == floor(X_all)), !anyNA(personality$Respondent_ID),
+          !anyDuplicated(personality$Respondent_ID),
+          all(apply(X_all, 2, sd) > 0))
+n <- nrow(X_all)
+p <- ncol(X_all)
+```
+
+Missing metadata does not affect the facet-only matrix. Identical facet profiles are not treated as duplicate respondents when their identifiers differ. The range and completeness checks stop execution if the supplied data do not satisfy the expected conditions.
+
+```{r sample-characteristics}
+summary(personality$Age_Years)
+prop.table(table(personality$Sex, useNA = "ifany"))
+head(sort(table(personality$Country, useNA = "ifany"), decreasing = TRUE), 10)
+```
+
+## Discovery and validation samples
+
+The original 70/30 split and seed are retained. All model development uses the discovery sample. The held-out sample is reserved for CCA validation, as suggested in Project 3.
+
+```{r data-partition}
+set.seed(437)
+discovery_index <- sample(seq_len(n), floor(0.70 * n))
+validation_index <- setdiff(seq_len(n), discovery_index)
+X <- X_all[discovery_index, , drop = FALSE]
+X_valid <- X_all[validation_index, , drop = FALSE]
+stopifnot(length(intersect(discovery_index, validation_index)) == 0,
+          nrow(X) + nrow(X_valid) == n)
+kable(data.frame(Sample = c("Discovery", "Validation"),
+                 N = c(nrow(X), nrow(X_valid))), caption = "Sample sizes")
+```
+
+The dataset contains 145,388 respondents and 30 personality facet scores, with six facets representing each of the five theoretical personality domains. All facet scores are complete and fall within the expected integer range of 10 to 50. No duplicate respondent identifiers or identical records were identified. Although one repeated facet profile was observed, it was retained because identical personality scores do not necessarily indicate duplicate respondents.
+
+Missing information was restricted to the country variable, affecting 140 respondents (approximately 0.10% of the sample). Since demographic variables are excluded from the multivariate analysis, neither imputation nor respondent removal was necessary.
+
+The sample has a median age of 22 years and a mean age of 24.79 years, with approximately 58.27% female respondents and 69.20% of respondents from the United States. Consequently, although the large sample provides a substantial empirical basis for investigating personality structure, its demographic composition should be considered when generalizing the findings.
+
+The 70/30 split separates model development from the subsequent evaluation of canonical associations, allowing their reproducibility to be examined using respondents who were not involved in estimating the original canonical directions.
+
+## Descriptive statistics and correlation structure
+
+**The following code produces information used in Table 1 in the main report.**
+
+```{r descriptive-statistics}
+summary_table <- data.frame(Facet = facet_codes,
+  Mean = colMeans(X), SD = apply(X, 2, sd),
+  Median = apply(X, 2, median), IQR = apply(X, 2, IQR),
+  Minimum = apply(X, 2, min), Maximum = apply(X, 2, max))
+kable(summary_table, digits = 2, row.names = FALSE,
+      caption = "Discovery-sample facet statistics")
+
+domain_colours <- c(N = "#B95D75", E = "#D49A36", O = "#9270C5",
+                    A = "#5286C4", C = "#388D78")
+theme_personality <- theme_minimal(base_size = 11) +
+  theme(plot.title = element_text(face = "bold"),
+        panel.grid.minor = element_blank(), legend.position = "bottom")
+```
+
+**The following code produces Figure 1 in the main report.**
+
+```{r fig-distributions, fig.height=6, fig.cap="Discovery-sample distributions of facet scores."}
+# Tabulate frequencies rather than plotting millions of individual points.
+score_freq <- do.call(rbind, lapply(seq_len(p), function(j) {
+  data.frame(Facet = facet_codes[j], Domain = facet_info$Domain[j],
+             Score = 10:50, Count = tabulate(X[, j] - 9, nbins = 41))
+}))
+score_freq$Facet <- factor(score_freq$Facet, levels = facet_codes)
+ggplot(score_freq, aes(Score, Count, fill = Domain)) +
+  geom_col(width = 1) + facet_wrap(~Facet, ncol = 6) +
+  scale_fill_manual(values = domain_colours) +
+  labs(x = "Facet score", y = "Respondents") + theme_personality +
+  theme(legend.position = "none")
+
+ggsave("fig-sistribution.png")
+```
+
+Figure 1 reveals substantial heterogeneity in the distributions of the 30 personality facets. Several Openness, Agreeableness, and Conscientiousness facets are concentrated toward the upper end of the scoring range. Artistic Interests, Dutifulness, Imagination, and Altruism have particularly high mean scores, whereas Depression and Vulnerability have comparatively low means.
+
+The facets also differ in dispersion. Depression exhibits the greatest variability (SD = 9.59), while Activity Level exhibits the smallest (SD = 5.70). Therefore, despite sharing the same theoretical measurement scale, the facets do not contribute equally to the total observed variance.
+
+Most distributions exhibit a broadly unimodal shape, although several display noticeable asymmetry. In particular, Artistic Interests and Dutifulness are concentrated toward higher scores, whereas Depression displays a longer upper tail. These patterns indicate that the observed facet distributions should not automatically be assumed to follow Gaussian distributions.
+
+The differences in dispersion motivate the use of correlation-based rather than covariance-based PCA. Standardization ensures that each facet contributes equally to the initial total variance, preventing facets with greater observed variability from disproportionately determining the principal directions.
+
+```{r correlation-matrix}
+S <- cov(X)
+R <- cor(X)
+dim(R)
+```
+
+**The following code produces Figure 2 in the main report.**
+
+```{r fig-correlation, fig.height=7, fig.cap="Pearson correlations among the 30 facets in theoretical domain order."}
+cor_data <- as.data.frame(as.table(R))
+names(cor_data) <- c("Facet1", "Facet2", "Correlation")
+cor_data$Facet1 <- factor(cor_data$Facet1, levels = measure_vars,
+                         labels = facet_codes)
+cor_data$Facet2 <- factor(cor_data$Facet2, levels = rev(measure_vars),
+                         labels = rev(facet_codes))
+ggplot(cor_data, aes(Facet1, Facet2, fill = Correlation)) +
+  geom_tile() + geom_vline(xintercept = seq(6.5, 24.5, 6), linewidth = .3) +
+  geom_hline(yintercept = seq(6.5, 24.5, 6), linewidth = .3) +
+  scale_fill_gradient2(low = "#B95D75", mid = "white", high = "#5286C4",
+                       midpoint = 0, limits = c(-1, 1)) +
+  coord_equal() + labs(x = NULL, y = NULL, fill = "Pearson r") +
+  theme_personality + theme(axis.text.x = element_text(angle = 90, hjust = 1),
+                             panel.grid = element_blank())
+
+ggsave("fig-correlation.png")
+```
+
+The correlation heatmap provides preliminary evidence of a structured but interconnected personality system. Positive correlations are generally concentrated within the five theoretical domain blocks, suggesting that facets assigned to the same personality domain tend to share substantial variation.
+
+However, the strength of within-domain relationships is not uniform. Neuroticism and Conscientiousness exhibit comparatively coherent correlation blocks, whereas Openness displays a less pronounced internal structure. This suggests that some theoretical domains may be more readily represented by a common dimension than others.
+
+Furthermore, several substantial correlations occur outside the theoretical domain blocks. Neuroticism exhibits noticeable negative associations with Extraversion and Conscientiousness facets, while positive associations are visible between several Agreeableness and Conscientiousness facets.
+
+These cross-domain relationships suggest that personality variation cannot necessarily be described through five completely isolated groups of characteristics. Nevertheless, observed facet correlations alone cannot establish the number of underlying factors or determine whether latent factors are correlated. PCA and EFA are therefore required to investigate the dimensionality and underlying structure more formally.
+
+# Principal component analysis
+
+## Centering, standardization and candidate directions
+
+Following Tutorials 2 and 3, PCA is performed on standardized scores so that each facet contributes one unit of initial variance. For a unit vector $v$, the variance of the projected scores is $v^T Rv$.
+
+```{r standardization}
+Xtilde <- scale(X, center = TRUE, scale = FALSE)
+Xtilde0 <- scale(X, center = TRUE, scale = TRUE)
+S0 <- cov(Xtilde0)
+X_valid0 <- scale(X_valid, center = attr(Xtilde0, "scaled:center"),
+                  scale = attr(Xtilde0, "scaled:scale"))
+c(Maximum_mean = max(abs(colMeans(Xtilde0))),
+  Maximum_variance_error = max(abs(diag(S0) - 1)),
+  Correlation_error = max(abs(S0 - R)), Total_variance = sum(diag(S0)))
+```
+
+```{r candidate-directions}
+# Compare a few unit directions before maximizing projected variance.
+D <- cbind(Anxiety = as.numeric(facet_codes == "N1"),
+           Neuroticism = as.numeric(facet_info$Domain == "N") / sqrt(6),
+           Equal_weights = rep(1, p) / sqrt(p))
+colSums(D^2)
+apply(Xtilde0 %*% D, 2, var)
+```
+
+The numerical standardization checks confirm that the transformed facets have approximately zero means and unit variances, with discrepancies on the order of $10^{-16}$. The covariance matrix of the standardized data is numerically equivalent to the original correlation matrix, and the total standardized variance is 30.
+
+The candidate projection directions illustrate the motivation for PCA. Projecting onto Anxiety alone captures one unit of variance, while an equally weighted combination of the six Neuroticism facets captures 3.5796 units. Interestingly, assigning equal weights to all 30 facets captures only 2.7712 units, despite incorporating more variables.
+
+This demonstrates that incorporating additional variables does not necessarily increase projected variance when the projection direction is constrained to have unit length. The variance captured depends on the covariance structure and the direction of projection.
+
+The first principal direction subsequently captures 7.4082 units of variance, substantially exceeding all three candidate directions. This illustrates the advantage of determining the projection direction through variance maximization rather than imposing an arbitrary weighting scheme.
+
+## Eigendecomposition and explained variance
+
+The eigenvectors of $R$ are the principal directions and their eigenvalues give the variances of the component scores. The first direction maximizes projected variance subject to unit length; subsequent directions are orthogonal to the preceding ones.
+
+```{r pca-eigendecomposition}
+ED <- eigen(S0, symmetric = TRUE)
+VEall <- ED$values
+U0 <- ED$vectors
+PVEall <- VEall / sum(VEall)
+CPVEall <- cumsum(PVEall)
+PCscores <- Xtilde0 %*% U0
+colnames(PCscores) <- paste0("PC", seq_len(p))
+c(Orthogonality = max(abs(crossprod(U0) - diag(p))),
+  Score_covariance = max(abs(cov(PCscores) - diag(VEall))))
+pca <- prcomp(X, center = TRUE, scale. = TRUE)
+max(abs(pca$sdev^2 - VEall))
+variance_table <- data.frame(PC = seq_len(p), Eigenvalue = VEall,
+                             PVE = PVEall, Cumulative = CPVEall)
+kable(head(variance_table, 12), digits = 4, caption = "PCA variance explained")
+```
+
+The orthogonality and score covariance verification errors are approximately 8.79 x $10^{-15}$ and 5.96 x $10^{-15}$, respectively. These negligible discrepancies confirm that the estimated principal directions are numerically orthonormal and that the resulting component scores are uncorrelated, with variances corresponding to their respective eigenvalues.
+
+The eigenvalues obtained through direct eigendecomposition also agree with those produced by prcomp(), with a maximum absolute discrepancy of approximately 4.35 x $10^{-13}$. These results verify the numerical implementation of PCA and demonstrate consistency between the mathematical derivation and the standard R implementation.
+
+**The following code produces Figure 3(a) in the main report.**
+
+```{r fig-scree, fig.cap="Eigenvalues of the correlation matrix."}
+ggplot(variance_table, aes(PC, Eigenvalue)) + geom_line() + geom_point() +
+  geom_vline(xintercept = 5, linetype = "dashed", colour = "#5286C4") +
+  labs(x = "Principal component", y = "Eigenvalue") + theme_personality
+
+ggsave("fig-scree.png")
+```
+
+**The following code produces Figure 3(b) in the main report.**
+
+```{r fig-cumulative, fig.cap="Cumulative proportion of variance explained."}
+ggplot(variance_table, aes(PC, Cumulative)) + geom_line() + geom_point() +
+  geom_vline(xintercept = 5, linetype = "dashed", colour = "#5286C4") +
+  scale_y_continuous(labels = scales::label_percent()) +
+  labs(x = "Number of components", y = "Cumulative variance explained") +
+  theme_personality
+
+ggsave("fig-cumulative.png")
+```
+
+The eigenvalue spectrum exhibits a substantial concentration of variance within the first five principal components. PC1 alone explains 24.69% of total standardized variance, while the first three components collectively explain 51.27%. Retaining five components increases the cumulative proportion of explained variance to 66.63%.
+
+Figure 3 displays a pronounced decline between the fifth and sixth eigenvalues, from 2.1704 to 1.0207, followed by a considerably flatter spectrum. This suggests that the first five components capture the dominant directions of personality variation.
+
+Nevertheless, the evidence does not indicate an unequivocally five-dimensional structure. Six components have eigenvalues exceeding one, although the sixth eigenvalue only marginally exceeds this threshold. Furthermore, Figure 4 demonstrates that additional components are required when higher levels of variance retention are desired: six components retain approximately 70% of total variance, eleven retain approximately 81%, and eighteen retain approximately 91%.
+
+Consequently, five components provide a reasonable and parsimonious representation of the dominant variation among the personality facets, but they do not provide a comprehensive representation of all observed variation. The appropriate dimensionality depends on the intended balance between interpretability and information retention.
+
+```{r component-retention}
+# Five components are the theory-based benchmark; other ranks are descriptive.
+k70 <- which(CPVEall >= .70)[1]
+k80 <- which(CPVEall >= .80)[1]
+k90 <- which(CPVEall >= .90)[1]
+kable(data.frame(Criterion = c("Five-component benchmark", "70%", "80%", "90%"),
+  Rank = c(5, k70, k80, k90),
+  PVE = CPVEall[c(5, k70, k80, k90)]), digits = 4)
+```
+
+The five-component benchmark retains `r round(100 * CPVEall[5], 2)`% of standardized variance. The 80% descriptive threshold requires `r k80` components. The scree plot and the cumulative variance curve should be considered together when discussing a useful rank; no threshold establishes the number of latent personality factors.
+
+## Scores, directions and loadings
+
+The eigenvector coefficients define component directions. The correlation between standardized facet $j$ and component $k$ is $u_{jk}\sqrt{\lambda_k}$. These quantities have different interpretations.
+
+```{r pca-loadings}
+k_pca <- 5
+L_pca_cor <- U0[, seq_len(k_pca), drop = FALSE] %*%
+  diag(sqrt(VEall[seq_len(k_pca)]), k_pca)
+rownames(L_pca_cor) <- facet_codes
+colnames(L_pca_cor) <- paste0("PC", seq_len(k_pca))
+max(abs(L_pca_cor - cor(Xtilde0, PCscores[, seq_len(k_pca)])))
+kable(L_pca_cor, digits = 3, caption = "Facet correlations with the first five PCs")
+```
+
+**The following code produces Figure 5 in the main report.**
+
+```{r fig-pca-scores, fig.cap="Respondent scores on the first two principal components."}
+ggplot(data.frame(PC1 = PCscores[, 1], PC2 = PCscores[, 2]), aes(PC1, PC2)) +
+  geom_hex(bins = 45) + scale_fill_viridis_c(trans = "log10") +
+  labs(fill = "Count") + theme_personality
+
+ggsave("fig-pca-scores.png")
+```
+
+Figure 5 displays the joint distribution of respondents along the first two principal components, which together explain approximately 39.60% of total standardized variance. The distribution is concentrated around the center, with progressively fewer respondents toward the extremes.
+
+The greater horizontal dispersion is consistent with the larger eigenvalue associated with PC1 relative to PC2. The approximately axis-aligned distribution also reflects the construction of uncorrelated principal component scores.
+
+No clearly separated respondent clusters are apparent within this two-dimensional projection. Instead, the observations occupy a broadly continuous region, consistent with interpreting these personality dimensions as continuous characteristics rather than distinct personality categories.
+
+However, because the first two components retain less than half of the total standardized variance, the absence of visible clusters in this projection does not rule out more complex structure in the remaining dimensions.
+
+**The following code produces Figure 4 in the main report.**
+
+```{r fig-pca-loadings, fig.height=7, fig.cap="Correlation loadings of the first five PCs."}
+loading_plot <- as.data.frame(as.table(L_pca_cor))
+names(loading_plot) <- c("Facet", "PC", "Loading")
+loading_plot$Facet <- factor(loading_plot$Facet, levels = rev(facet_codes))
+ggplot(loading_plot, aes(PC, Facet, fill = Loading)) + geom_tile() +
+  scale_fill_gradient2(low = "#B95D75", mid = "white", high = "#5286C4",
+                       limits = c(-1, 1)) +
+  labs(x = NULL, y = NULL) + theme_personality
+
+ggsave("fig-pca-loadings.png")
+```
+
+PC1: Emotional adjustment and personal efficacy. The first component is characterized by strong positive correlations with Self-Efficacy (0.790) and Friendliness (0.686), alongside strong negative correlations with Depression (-0.779), Vulnerability (-0.725), and Self-Consciousness (-0.709). Rather than representing a single theoretical domain, this component contrasts emotional distress with personal efficacy and positive social functioning.
+
+PC2: Restraint and dutifulness versus excitement-seeking. The second component contrasts Excitement-Seeking (-0.742) with Cautiousness (0.718), Morality (0.665), Dutifulness (0.645), and Cooperation (0.571). This suggests a dimension distinguishing restraint and socially responsible behavior from stimulation-seeking tendencies.
+
+PC3: Emotional sensitivity and interpersonal concern. The third component is dominated by Sympathy (-0.767), Emotionality (-0.646), Altruism (-0.644), and Artistic Interests (-0.576). These characteristics span both Agreeableness and Openness, suggesting shared variation associated with emotional sensitivity and concern for others.
+
+PC4: Emotional intensity and activation. The fourth component combines Anger (0.596), Anxiety (0.537), Activity Level (0.526), Emotionality (0.494), and Achievement-Striving (0.492). Its heterogeneous loading pattern suggests that it captures variation involving emotional intensity and behavioral activation rather than a clearly isolated theoretical domain.
+
+PC5: Intellectual openness versus sociability. The fifth component exhibits a strong negative correlation with Intellect (-0.772), accompanied by negative correlations with Imagination (-0.481) and Liberalism (-0.452), and positive correlations with Gregariousness (0.482) and Friendliness (0.434). This component therefore distinguishes aspects of intellectual openness from social engagement.
+
+The unrotated principal components combine facets from several theoretical personality domains. However, this pattern cannot be attributed solely to the distinction between PCA and factor analysis, since rotation also affects the interpretability of the loading structure. To distinguish these effects, the retained PCA loadings and the MLE factor loadings are subsequently compared under the same varimax rotation criterion.
+
+The mixed-domain loading patterns motivate the subsequent application of exploratory factor analysis, which explicitly distinguishes common variation from facet-specific variation and permits rotation toward a more interpretable structure.
+
+```{r pca-leading-facets}
+# List the largest absolute correlations for each retained component.
+for (j in seq_len(k_pca)) {
+  cat("\nPC", j, "\n")
+  print(round(head(sort(abs(L_pca_cor[, j]), decreasing = TRUE), 5), 3))
+}
+```
+
+## Low-rank approximation
+
+Following Tutorial 4, the rank-$k$ reconstruction is $\widehat X_k=U_kD_kV_k^T$ for the standardized data matrix. Relative squared reconstruction error equals $1-\sum_{j=1}^k\mathrm{PVE}_j$.
+
+```{r pca-reconstruction}
+sv <- svd(Xtilde0)
+max(abs(sv$d^2 / (nrow(Xtilde0) - 1) - VEall))
+ranks <- sort(unique(c(5, k70, k80, k90)))
+RE0 <- sum(Xtilde0^2)
+RE <- sapply(ranks, function(k) {
+  Xhat <- sv$u[, seq_len(k), drop = FALSE] %*%
+    diag(sv$d[seq_len(k)], k) %*% t(sv$v[, seq_len(k), drop = FALSE])
+  sum((Xtilde0 - Xhat)^2) / RE0
+})
+kable(data.frame(Rank = ranks, PVE = CPVEall[ranks], Relative_RE = RE),
+      digits = 4, caption = "Overall relative squared reconstruction errors")
+max(abs(RE - (1 - CPVEall[ranks])))
+```
+
+The low-rank reconstruction results quantify the information loss associated with dimensionality reduction. A rank-five approximation produces a relative squared reconstruction error of 0.3337, indicating that approximately one-third of the original standardized variation is not recovered by the first five components.
+
+Increasing the rank from five to six reduces the error to 0.2997, corresponding to an improvement of approximately 3.40 percentage points. More substantial reductions require additional dimensions: the relative error decreases to 0.1871 at rank eleven and 0.0892 at rank eighteen.
+
+The numerical equivalence between the reconstruction error and one minus the cumulative proportion of explained variance is verified to machine precision. This confirms the expected relationship between PCA variance retention and optimal low-rank reconstruction.
+
+These results demonstrate that the five-dimensional representation is useful for summarizing broad personality variation but necessarily sacrifices a considerable amount of facet-level information. Therefore, dimensionality reduction should be understood as a trade-off between simplicity and representational accuracy rather than as evidence that the remaining variation is unimportant
+
+# Exploratory factor analysis
+
+## Common factor model
+
+Lecture 11 models standardized observations as $x=Lz+\epsilon$, where $\operatorname{Cov}(z)=I$, $\operatorname{Cov}(\epsilon)=\Psi$ is diagonal, and $z$ and $\epsilon$ are uncorrelated. The fitted correlation matrix is $\widehat R=LL^T+\Psi$. The common share is $\operatorname{tr}(LL^T)/p$ and the relative Frobenius error is $\|R-\widehat R\|_F/\|R\|_F$. Unlike PCA reconstruction error, this error compares correlation matrices rather than individual observations.
+
+## Five-factor extraction: three lecture methods
+
+```{r efa-pca-based}
+r <- 5
+# PCA-based estimate from the leading eigenvectors and eigenvalues.
+L_pca <- U0[, seq_len(r), drop = FALSE] %*% diag(sqrt(VEall[seq_len(r)]), r)
+psi_pca <- diag(R) - rowSums(L_pca^2)
+```
+
+```{r efa-iterated-pca}
+# Follow the Lecture 11 / Tutorial 10 iterative update.
+psi_axis <- rep(0, p)
+tol <- 1e-7
+change_axis <- numeric(0)
+for (iteration in 1:500) {
+  ER <- eigen(R - diag(psi_axis), symmetric = TRUE)
+  lambda_axis <- ER$values[seq_len(r)]
+  stopifnot(all(lambda_axis > 0))
+  L_axis <- ER$vectors[, seq_len(r), drop = FALSE] %*%
+    diag(sqrt(lambda_axis), r)
+  psi_new <- diag(R) - rowSums(L_axis^2)
+  change_axis[iteration] <- max(abs(psi_new - psi_axis))
+  psi_axis <- psi_new
+  if (change_axis[iteration] < tol) break
+}
+c(Iterations = length(change_axis), Final_change = tail(change_axis, 1),
+  Minimum_uniqueness = min(psi_axis))
+if (tail(change_axis, 1) >= tol || any(psi_axis < 0))
+  warning("Inspect convergence and admissibility of iterated PCA.")
+```
+
+```{r fig-efa-convergence, fig.cap="Maximum change in uniquenesses during iterated PCA."}
+plot(seq_along(change_axis), pmax(change_axis, .Machine$double.eps),
+     type = "b", log = "y", xlab = "Iteration", ylab = "Maximum change")
+abline(h = tol, lty = 2)
+```
+
+The iterative estimation procedure converges after 22 iterations, with a final maximum change in uniqueness estimates of approximately $9.39$ x $10^{-8}$, below the specified convergence tolerance of $10^{-7}$.
+
+Figure 7 illustrates a progressive reduction in the maximum change between successive iterations, indicating that the estimated uniquenesses stabilize as the algorithm proceeds. The minimum estimated uniqueness is 0.1730, confirming that no negative uniqueness estimates are obtained in the final solution.
+
+These results support the numerical convergence and admissibility of the iterated PCA solution. However, convergence alone does not establish that the five-factor model adequately represents the observed correlation structure. Its empirical adequacy must be evaluated through the subsequent model-fit comparisons.
+
+```{r efa-mle}
+# Maximum likelihood under the Gaussian common factor model.
+FA_mle <- factanal(covmat = R, n.obs = nrow(X), factors = r,
+                  rotation = "none")
+L_mle <- unclass(FA_mle$loadings)
+psi_mle <- FA_mle$uniquenesses
+```
+
+**The following code produces the comparison of five-factor extraction methods presented in Table 2 of the main report.**
+
+```{r efa-estimation-comparison}
+# Compare the same number of factors using the lecture's two metrics.
+fit_metrics <- function(L, psi) {
+  Rhat <- L %*% t(L) + diag(psi)
+  c(Common_share = sum(L^2) / p,
+    Relative_error = norm(R - Rhat, "F") / norm(R, "F"),
+    Minimum_uniqueness = min(psi))
+}
+method_table <- rbind(PCA_based = fit_metrics(L_pca, psi_pca),
+                      Iterated_PCA = fit_metrics(L_axis, psi_axis),
+                      MLE = fit_metrics(L_mle, psi_mle))
+kable(method_table, digits = 4, caption = "Comparison of five-factor estimators")
+```
+
+The three extraction methods produce different estimates of common variation despite retaining the same number of factors. The PCA-based estimator attributes 66.63% of standardized variance to the five retained dimensions, compared with 60.29% for iterated PCA and 60.18% for maximum likelihood estimation.
+
+Although the PCA-based estimator produces the largest common share, it also exhibits the greatest relative Frobenius error (0.1254). In contrast, iterated PCA and MLE produce substantially smaller errors of 0.0917 and 0.0939, respectively.
+
+This demonstrates that attributing more variance to the common factors does not necessarily produce a more accurate representation of the observed correlation matrix. By explicitly accounting for uniquenesses during estimation, iterated PCA and MLE provide a more appropriate separation between shared and facet-specific variation.
+
+The close agreement between the common shares and relative errors obtained from iterated PCA and MLE suggests that the estimated amount of common variation is not highly sensitive to the choice between these two extraction procedures. Both methods indicate that approximately 60% of standardized facet variance is represented by five common factors.
+
+MLE is retained for the subsequent factor-dimension and rotation analyses to maintain a consistent estimation framework. This choice does not imply that MLE minimizes the relative Frobenius error, since iterated PCA achieves a slightly smaller value under that particular criterion.
+
+## Choosing the number of factors
+
+Following the factor-dimension comparison in Lecture 11 / Tutorial 10, fit MLE models with different numbers of factors and examine relative Frobenius error. Five factors are the theory-based reference, not a predetermined empirical optimum. Fit generally improves with additional factors, so interpretability and parsimony also matter.
+
+```{r efa-dimension-fit}
+# Use the same correlation matrix and estimator at every dimension.
+candidate_r <- 1:10
+candidate_fits <- lapply(candidate_r, function(k) {
+  if (k == r) return(FA_mle)
+  tryCatch(factanal(covmat = R, n.obs = nrow(X), factors = k,
+                    rotation = "none"),
+           error = function(e) { warning(conditionMessage(e)); NULL })
+})
+fit_curve <- data.frame(Factors = candidate_r,
+  Relative_error = sapply(candidate_fits, function(fit) {
+    if (is.null(fit)) return(NA_real_)
+    unname(fit_metrics(as.matrix(fit$loadings), fit$uniquenesses)["Relative_error"])
+  }))
+fit_curve$Improvement <- c(NA, -diff(fit_curve$Relative_error))
+kable(fit_curve, digits = 4, caption = "MLE factor dimension and fit")
+```
+
+```{r fit-criteria}
+fit_curve$Common_share <- sapply(candidate_fits, function(fit) {
+  if (is.null(fit)) return(NA_real_)
+  sum(1 - fit$uniquenesses) / p
+})
+
+fit_curve$Minimum_uniqueness <- sapply(candidate_fits, function(fit) {
+  if (is.null(fit)) return(NA_real_)
+  min(fit$uniquenesses)
+})
+
+kable(fit_curve, digits = 4,
+      caption = "Factor dimensionality and model adequacy")
+```
+
+**The following code produces Figure 6 in the main report.**
+
+```{r fig-efa-dimension-fit, fig.cap="Relative Frobenius error by number of common factors."}
+ggplot(fit_curve, aes(Factors, Relative_error)) + geom_line() + geom_point() +
+  geom_vline(xintercept = 5, linetype = "dashed", colour = "#5286C4") +
+  scale_x_continuous(breaks = candidate_r) +
+  labs(x = "Number of factors", y = "Relative Frobenius error") + theme_personality
+
+ggsave("fig-efa-dimension-fit.png")
+```
+
+```{r rotated-solutions-comparison, results='asis'}
+dimension_loadings <- lapply(4:6, function(k) {
+  fit <- candidate_fits[[k]]
+
+  L <- unclass(fit$loadings)
+  rotated <- GPArotation::oblimin(L)
+  L_rot <- unclass(rotated$loadings)
+
+  rownames(L_rot) <- facet_codes
+  colnames(L_rot) <- paste0("F", seq_len(k))
+
+  L_rot
+})
+
+names(dimension_loadings) <- paste(4:6, "factors")
+
+for (nm in names(dimension_loadings)) {
+  print(kable(
+    dimension_loadings[[nm]],
+    digits = 3,
+    caption = paste("Oblimin loadings:", nm)
+  ))
+  
+  cat("\n\n")
+}
+```
+
+```{r dimension-loading-summary, results='asis'}
+for (nm in names(dimension_loadings)) {
+  L <- dimension_loadings[[nm]]
+
+  primary <- colnames(L)[
+    max.col(abs(L), ties.method = "first")
+  ]
+
+  print(kable(
+    table(facet_info$Domain, primary),
+    caption = paste("Domain correspondence:", nm)
+  ))
+
+  cat("\n\n")
+}
+```
+
+
+The relationship between factor dimensionality and model fit provides empirical support for retaining five common factors as a parsimonious representation of the observed personality structure.
+
+The relative Frobenius error decreases substantially from 0.5410 in the one-factor model to 0.0939 in the five-factor model. In particular, increasing the number of factors from four to five reduces the relative error by 0.0999, corresponding to an approximately 51.5% reduction relative to the four-factor solution.
+
+Beyond five factors, the marginal improvements become considerably smaller. Introducing a sixth factor reduces the error by 0.0205, while introducing a seventh reduces it by a further 0.0150. Figure 8 therefore exhibits a noticeable change in slope around five factors, suggesting that the first five factors account for the dominant common covariance structure.
+
+Although higher-dimensional models achieve smaller in-sample errors, their improved fit must be balanced against increased model complexity. The five-factor solution is retained as a reasonable compromise between empirical fit, theoretical relevance, and interpretability.
+
+Importantly, this conclusion does not establish that exactly five latent factors exist. Rather, the results indicate that five factors provide a defensible low-dimensional approximation under the estimation method and fit criterion considered.
+
+**Synthesis with PCA:**
+
+The factor-dimension comparison is consistent with the PCA eigenvalue spectrum, which also exhibits a pronounced change after the fifth dimension. Despite addressing different statistical objectives, both analyses suggest that five dimensions capture a substantial portion of the dominant personality structure, while additional dimensions account for finer patterns of variation.
+
+## Varimax rotation
+
+As in Lecture 11, an orthogonal rotation $Q$ produces $L_{rot}=LQ$ without changing $LL^T$ or uniquenesses. MLE is used for subsequent rotations because the lecture demonstrates rotation of the same MLE fit.
+
+```{r efa-varimax}
+vm <- varimax(L_mle)
+
+Q <- vm$rotmat
+L_varimax <- unclass(vm$loadings)
+
+# Verify matrix dimensions
+stopifnot(
+  nrow(L_varimax) == length(facet_codes),
+  ncol(L_varimax) == r
+)
+
+# Verify mathematical properties of rotation
+c(
+  Orthogonality_error =
+    max(abs(crossprod(Q) - diag(r))),
+
+  Rotation_error =
+    max(abs(L_varimax - L_mle %*% Q)),
+
+  Common_covariance_error =
+    max(abs(tcrossprod(L_varimax) - tcrossprod(L_mle)))
+)
+
+# Assign facet and factor labels
+rownames(L_varimax) <- facet_codes
+colnames(L_varimax) <- paste0("F", seq_len(r))
+
+kable(
+  L_varimax,
+  digits = 3,
+  caption = "Five-factor varimax loadings"
+)
+```
+
+```{r pca-varimax}
+# apply the same rotation criterion to PCA loadings
+vm_pca <- varimax(L_pca_cor)
+L_pca_rot <- unclass(vm_pca$loadings)
+
+rownames(L_pca_rot) <- facet_codes
+colnames(L_pca_rot) <- paste0("RC", 1:5)
+
+# verify preservation of the retained covariance
+max(abs(
+  tcrossprod(L_pca_rot) -
+  tcrossprod(L_pca_cor)
+))
+
+kable(L_pca_rot, digits = 3,
+      caption = "Varimax-rotated PCA loadings")
+```
+
+
+```{r align-five-dimensions}
+# Find the best one-to-one correspondence
+# between five dimensions and theoretical domains.
+
+align_five <- function(L) {
+  domains <- domain_order
+
+  strength <- sapply(seq_len(5), function(j) {
+    sapply(domains, function(d) {
+      mean(abs(L[facet_info$Domain == d, j]))
+    })
+  })
+
+  permutations <- as.matrix(
+    expand.grid(rep(list(1:5), 5))
+  )
+
+  permutations <- permutations[
+    apply(permutations, 1, function(x) {
+      length(unique(x)) == 5
+    }), , drop = FALSE
+  ]
+
+  agreement <- apply(permutations, 1, function(x) {
+    sum(strength[cbind(1:5, x)])
+  })
+
+  ord <- permutations[which.max(agreement), ]
+
+  L_named <- L[, ord, drop = FALSE]
+
+  signs <- sapply(seq_len(5), function(j) {
+    ifelse(
+      sum(L_named[facet_info$Domain == domains[j], j]) < 0,
+      -1, 1
+    )
+  })
+
+  L_named <- sweep(L_named, 2, signs, "*")
+
+  rownames(L_named) <- facet_codes
+  colnames(L_named) <- domains
+
+  list(
+    loadings = L_named,
+    order = ord,
+    signs = signs
+  )
+}
+```
+
+
+```{r pca-efa-comparison}
+L_pca_named <- align_five(L_pca_cor)$loadings
+L_pca_rot_named <- align_five(L_pca_rot)$loadings
+L_varimax_named <- align_five(L_varimax)$loadings
+
+compare_loadings <- function(L) {
+  primary <- colnames(L)[
+    max.col(abs(L), ties.method = "first")
+  ]
+
+  c(
+    Matched_facets = sum(primary == facet_info$Domain),
+    Correspondence_pct = 100 * mean(
+      primary == facet_info$Domain
+    ),
+    Weak_loadings = sum(apply(abs(L), 1, max) < .40),
+    Cross_loadings = sum(rowSums(abs(L) >= .30) >= 2)
+  )
+}
+
+pca_efa_comparison <- rbind(
+  Unrotated_PCA = compare_loadings(L_pca_named),
+  Varimax_PCA = compare_loadings(L_pca_rot_named),
+  Varimax_EFA = compare_loadings(L_varimax_named)
+)
+
+kable(
+  pca_efa_comparison,
+  digits = 2,
+  caption = "Comparison of PCA and EFA loading structures"
+)
+```
+
+To distinguish the influence of rotation from differences in extraction methods, the unrotated PCA, varimax-rotated PCA, and varimax-rotated MLE factor solutions are compared using identical descriptive loading criteria. Dimensions are matched to theoretical domains through a one-to-one assignment that maximizes the mean absolute loadings of the corresponding facets. This matching facilitates comparison but does not establish that each dimension represents a distinct theoretical trait.
+
+The numerical verification confirms that the varimax rotation matrix is orthogonal and that the rotated loading matrix is equivalent to the original loading matrix multiplied by the rotation matrix. The maximum discrepancies are on the order of $10^{-15}$ or smaller.
+
+Furthermore, the common covariance matrix remains unchanged following rotation. This demonstrates that varimax modifies the orientation and interpretability of the factor solution without altering its ability to reproduce the observed correlation matrix.
+
+The rotated loading matrix reveals five recognizable groups of personality facets. Factor 1 primarily represents Neuroticism, Factor 2 represents Agreeableness, Factor 3 represents Extraversion, Factor 4 represents Conscientiousness, and Factor 5 represents Openness.
+
+The negative orientation of the Neuroticism factor reflects the arbitrary sign convention of the estimated factor directions rather than a substantive reversal of the theoretical construct.
+
+## Oblique rotation and theoretical correspondence
+
+Project 3 asks whether factors should be allowed to correlate. Varimax imposes orthogonality. As a project-specific supplement to the lecture's varimax example, direct oblimin is applied to the same MLE loading matrix using GPArotation. This is an additional rotation, not a new extraction method. For an oblique solution, $\widehat R=L\Phi L^T+\Psi$, where $\Phi$ is the factor correlation matrix.
+
+```{r efa-oblimin}
+# Install GPArotation if needed before knitting.
+ob <- GPArotation::oblimin(L_mle)
+L_oblique <- unclass(ob$loadings)
+Phi <- ob$Phi
+rownames(L_oblique) <- facet_codes
+colnames(L_oblique) <- paste0("F", seq_len(r))
+dimnames(Phi) <- list(colnames(L_oblique), colnames(L_oblique))
+kable(L_oblique, digits = 3, caption = "Five-factor oblimin pattern loadings")
+kable(Phi, digits = 3, caption = "Oblimin factor correlations")
+```
+
+The oblimin factor correlation matrix provides further evidence that the estimated personality dimensions are not completely independent. After accounting for the arbitrary orientation of the Neuroticism factor, the strongest negative factor correlation occurs between Neuroticism and Conscientiousness (-0.280), followed by Neuroticism and Extraversion (-0.186).
+
+The strongest positive correlation occurs between Extraversion and Openness (0.267), suggesting that individuals with higher levels of social engagement may also tend to exhibit greater openness-related characteristics.
+
+Other factor relationships are comparatively weak. In particular, Agreeableness exhibits near-zero correlations with Extraversion, Openness, and Neuroticism, although its correlation with Conscientiousness is modestly positive (0.148).
+
+Overall, the estimated factor correlations are modest rather than substantial. This suggests that the Big Five dimensions remain relatively distinguishable at the latent-factor level, despite meaningful interdependence between selected domains.
+
+The findings therefore support neither a strictly independent five-factor structure nor a completely undifferentiated personality system. Instead, they suggest a multidimensional structure consisting of recognizable but partially related personality domains.
+
+```{r efa-loading-diagnostics}
+# Compare the largest absolute pattern loading with the scoring key.
+# Factor numbers are arbitrary; inspect the cross-tabulation to label them.
+loading_diagnostics <- function(L) {
+  data.frame(Facet = facet_codes, Domain = facet_info$Domain,
+    Primary_factor = colnames(L)[max.col(abs(L), ties.method = "first")],
+    Primary_abs_loading = apply(abs(L), 1, max),
+    Weak = apply(abs(L), 1, max) < .40,
+    Cross_loading = rowSums(abs(L) >= .30) >= 2)
+}
+diag_varimax <- loading_diagnostics(L_varimax)
+diag_oblique <- loading_diagnostics(L_oblique)
+kable(with(diag_varimax, table(Domain, Primary_factor)),
+      caption = "Theoretical domains by primary varimax factor")
+kable(with(diag_oblique, table(Domain, Primary_factor)),
+      caption = "Theoretical domains by primary oblimin factor")
+kable(diag_oblique, digits = 3, row.names = FALSE,
+      caption = "Oblimin loading diagnostics")
+```
+
+**The following code produces Tables 3 and 4 in the main report.**
+
+```{r factor-labeling}
+# Align the oblimin solution with theoretical domains
+oblique_alignment <- align_five(L_oblique)
+
+L_oblique_named <- oblique_alignment$loadings
+
+factor_order <- oblique_alignment$order
+factor_signs <- oblique_alignment$signs
+
+# Apply the same permutation and sign changes to Phi
+D <- diag(factor_signs)
+
+Phi_named <- D %*%
+  Phi[factor_order, factor_order] %*% D
+
+dimnames(Phi_named) <- list(
+  domain_order, domain_order
+)
+
+kable(
+  L_oblique_named,
+  digits = 3,
+  caption = "Trait-oriented oblimin pattern loadings"
+)
+
+# Verify that relabeling preserves common covariance
+max(abs(
+  L_oblique_named %*% Phi_named %*%
+    t(L_oblique_named) -
+  L_oblique %*% Phi %*% t(L_oblique)
+))
+
+# Produces Table 3 in the main report
+table3 <- rbind(
+  pca_efa_comparison,
+  Oblimin_EFA = compare_loadings(L_oblique_named)
+)
+
+rownames(table3) <- c(
+  "Unrotated PCA",
+  "Varimax PCA",
+  "Varimax EFA",
+  "Oblimin EFA"
+)
+
+kable(
+  table3,
+  digits = 2,
+  caption = "Theoretical correspondence and loading characteristics across analytical solutions"
+)
+
+# Display only the lower triangular correlation matrix
+Phi_display <- Phi_named
+Phi_display[upper.tri(Phi_display)] <- NA
+
+# Produces Table 4 in the main report
+options(knitr.kable.NA = "")
+
+kable(
+  Phi_display,
+  digits = 3,
+  caption = "Correlations among the five oblimin factors."
+)
+```
+
+
+Oblimin was selected as the primary rotation because the research objective concerns both the recovery of recognizable personality dimensions and their potential interdependence. Unlike varimax, which imposes orthogonality, oblimin allows correlations among the estimated common factors. Varimax was retained as an orthogonal benchmark to assess the sensitivity of the loading structure to the rotation assumption. The choice of oblimin therefore reflects the substantive research question rather than an improvement in covariance reproduction.
+
+Although the oblimin solution achieves high correspondence with the theoretical scoring structure, 13 of the 30 facets exhibit substantial cross-loadings under the descriptive threshold of 0.30. At the same time, no facet exhibits a primary absolute loading below 0.40.
+
+These findings reveal an important distinction between factor recoverability and factor distinctness. The absence of weak primary loadings indicates that each facet is meaningfully associated with at least one common factor. However, the prevalence of cross-loadings demonstrates that many facets cannot be described exclusively through a single factor.
+
+Consequently, the empirical recovery of five recognizable personality dimensions does not imply that their constituent characteristics are entirely distinct. The Big Five structure appears to provide a useful organizational framework while permitting meaningful overlap between domains.
+
+The 0.40 weak-loading and 0.30 cross-loading cutoffs are descriptive conventions, not significance tests. Factor names should be assigned from the dominant loading patterns rather than assumed from column order. The sign of an entire factor can be reversed without changing model fit; factor correlation signs must be interpreted relative to the chosen orientation.
+
+**The following code produces Figure 7 in the main report.**
+
+```{r fig-efa-loadings, fig.height=7, fig.cap="Varimax and oblimin loading patterns for the same five-factor MLE fit."}
+make_loading_data <- function(L, rotation) {
+  out <- as.data.frame(as.table(L))
+  names(out) <- c("Facet", "Factor", "Loading")
+  out$Rotation <- rotation
+  out
+}
+
+ld <- rbind(
+  make_loading_data(L_varimax_named, "Varimax"),
+  make_loading_data(L_oblique_named, "Oblimin")
+)
+
+ld$Factor <- factor(
+  ld$Factor,
+  levels = domain_order
+)
+
+ld$Facet <- factor(ld$Facet, levels = rev(facet_codes))
+ld$Rotation <- factor(
+  ld$Rotation,
+  levels = c("Varimax", "Oblimin")
+)
+
+ggplot(ld, aes(Factor, Facet, fill = Loading)) + geom_tile() +
+  facet_wrap(~Rotation) + scale_fill_gradient2(low = "#B95D75", mid = "white",
+  high = "#5286C4", limits = c(-max(1, abs(ld$Loading)), max(1, abs(ld$Loading)))) +
+  labs(x = NULL, y = NULL) + theme_personality
+
+ggsave("fig-efa-loadings.png")
+```
+
+
+```{r fig-pca-efa-comparison, fig.height=7, fig.width=8, fig.cap="PCA and MLE factor loadings under the same varimax rotation criterion."}
+comparison_ld <- rbind(
+  make_loading_data(L_pca_rot_named, "Varimax PCA"),
+  make_loading_data(L_varimax_named, "Varimax EFA")
+)
+
+comparison_ld$Facet <- factor(
+  comparison_ld$Facet,
+  levels = rev(facet_codes)
+)
+
+comparison_ld$Factor <- factor(
+  comparison_ld$Factor,
+  levels = domain_order
+)
+
+comparison_ld$Rotation <- factor(
+  comparison_ld$Rotation,
+  levels = c("Varimax PCA", "Varimax EFA")
+)
+
+ggplot(
+  comparison_ld,
+  aes(Factor, Facet, fill = Loading)
+) +
+  geom_tile() +
+  facet_wrap(~Rotation) +
+  scale_fill_gradient2(
+    low = "#B95D75",
+    mid = "white",
+    high = "#5286C4",
+    limits = c(-1, 1)
+  ) +
+  labs(x = NULL, y = NULL) +
+  theme_personality
+```
+
+
+Both rotated solutions exhibit substantial correspondence with the theoretical Big Five structure. Under varimax rotation, 27 of the 30 facets (90.0%) have their largest absolute loading on the factor corresponding to their theoretical domain. Allowing the factors to correlate through oblimin rotation increases this correspondence to 28 facets (93.3%).
+
+Agreeableness and Conscientiousness demonstrate complete primary-loading correspondence under both rotations. Neuroticism achieves complete correspondence under oblimin, while Extraversion and Openness each retain one facet whose dominant loading occurs outside its theoretical domain.
+
+Figure 9 visually reinforces these findings through the emergence of five recognizable loading patterns. Nevertheless, the loading matrices are not perfectly separated into five isolated groups, as several facets exhibit substantial loadings on multiple factors.
+
+The improvement under oblimin is modest but theoretically informative. Allowing factor correlations produces a slightly clearer correspondence with the intended scoring structure without changing the underlying common covariance reproduced by the model.
+
+### Selected facets with ambiguous factor membership
+
+| Facet | Theoretical domain | Dominant oblimin factor |
+|---|---|---|
+| Activity Level (E4) | Extraversion | Conscientiousness |
+| Emotionality (O3) | Openness | Neuroticism |
+
+Activity Level (E4). Activity Level loads more strongly on Conscientiousness (0.603) than on Extraversion (0.235). This suggests that variation in activity level may be more closely associated with behavioral engagement and achievement-oriented characteristics than with the primarily social characteristics represented by the Extraversion factor in this sample.
+
+Emotionality (O3). Emotionality exhibits a stronger absolute loading on Neuroticism (0.591) than on Openness (0.452). This suggests that emotional awareness or intensity may share substantial variation with emotional reactivity, rather than being exclusively associated with openness to experience.
+
+Self-Consciousness (N4). Although Self-Consciousness is assigned to Neuroticism under oblimin, its absolute loadings on Neuroticism and Extraversion are approximately 0.450 and 0.449, respectively. The difference is extremely small, indicating that its theoretical assignment remains empirically ambiguous.
+
+Dutifulness (C3). Dutifulness loads on both Conscientiousness (0.585) and Agreeableness (0.505), suggesting an overlap between responsibility-oriented behavior and socially cooperative characteristics.
+
+Trust (A1). Trust exhibits comparable loadings on Agreeableness (0.464) and Extraversion (0.411), indicating that interpersonal trust may be associated with both cooperative dispositions and social engagement.
+
+Collectively, these results suggest that the boundaries between theoretical personality domains are particularly ambiguous for facets whose psychological content overlaps multiple behavioral or emotional characteristics.
+
+```{r efa-communalities}
+# Oblique communalities include the factor correlations.
+common_covariance <- L_oblique %*% Phi %*% t(L_oblique)
+h2 <- diag(common_covariance)
+Rhat <- common_covariance + diag(psi_mle)
+kable(data.frame(Facet = facet_codes, Communality = h2, Uniqueness = psi_mle),
+      digits = 3, row.names = FALSE, caption = "Common and unique variance")
+c(Relative_error = norm(R - Rhat, "F") / norm(R, "F"),
+  Rotation_invariance_error = max(abs(common_covariance - tcrossprod(L_mle))),
+  Variance_decomposition_error = max(abs(h2 + psi_mle - 1)))
+```
+
+The communalities reveal substantial differences in how effectively individual personality facets are represented by the five common factors.
+
+Anxiety (0.844), Friendliness (0.830), and Vulnerability (0.823) exhibit particularly high communalities, indicating that more than 80% of their standardized variance is accounted for by the common factor structure. These facets are therefore comparatively well represented by the five-dimensional model.
+
+In contrast, Liberalism exhibits the lowest communality (0.257), with approximately 74.3% of its variance remaining unique under the fitted model. Immoderation (0.396), Imagination (0.414), and Modesty (0.414) also exhibit relatively low communalities.
+
+The comparatively low communalities of several Openness facets are consistent with the weaker within-domain correlation structure observed during exploratory analysis. This suggests that some aspects of Openness contain substantial variation that is not captured by the five broad common factors.
+
+These findings qualify the interpretation of the high theoretical correspondence rate. Although most facets are assigned to their intended domains, they are not necessarily represented equally well by the common factor model.
+
+The oblique solution retains the relative Frobenius error of approximately 0.0939, while the common covariance matrix remains numerically invariant under rotation. The small variance decomposition discrepancy of approximately 1.58 x $10^{-5}$ is consistent with a numerical approximation rather than a substantial failure of the variance decomposition.
+
+# Canonical correlation analysis
+
+## Define the two blocks
+
+Project 3 specifies Extraversion and Agreeableness (12 facets) as one block, and Neuroticism and Conscientiousness (12 facets) as the other. Openness is excluded only from CCA. The rows of both blocks refer to the same respondents.
+
+```{r cca-blocks}
+cca_x_vars <- measure_vars[facet_info$Domain %in% c("E", "A")]
+cca_y_vars <- measure_vars[facet_info$Domain %in% c("N", "C")]
+Xcca <- Xtilde0[, cca_x_vars, drop = FALSE]
+Ycca <- Xtilde0[, cca_y_vars, drop = FALSE]
+stopifnot(ncol(Xcca) == 12, ncol(Ycca) == 12, nrow(Xcca) == nrow(Ycca))
+```
+
+## Covariance whitening and SVD
+
+Following the CCA lecture and tutorial, define $S_{xx}$, $S_{yy}$, and $S_{xy}$. The singular values of $S_{xx}^{-1/2}S_{xy}S_{yy}^{-1/2}$ are canonical correlations. The original-coordinate directions are obtained by multiplying the left and right singular vectors by the corresponding inverse square roots.
+
+```{r cca-whitening}
+Sx <- cov(Xcca)
+Sy <- cov(Ycca)
+Sxy <- cov(Xcca, Ycca)
+Ex <- eigen(Sx, symmetric = TRUE)
+Ey <- eigen(Sy, symmetric = TRUE)
+stopifnot(all(Ex$values > 0), all(Ey$values > 0))
+Wx <- Ex$vectors %*% diag(1 / sqrt(Ex$values)) %*% t(Ex$vectors)
+Wy <- Ey$vectors %*% diag(1 / sqrt(Ey$values)) %*% t(Ey$vectors)
+c(X_whitening = max(abs(Wx %*% Sx %*% Wx - diag(ncol(Xcca)))),
+  Y_whitening = max(abs(Wy %*% Sy %*% Wy - diag(ncol(Ycca)))))
+```
+
+```{r cca-svd}
+cca_svd <- svd(Wx %*% Sxy %*% Wy)
+rho <- cca_svd$d
+Ucca <- Wx %*% cca_svd$u
+Vcca <- Wy %*% cca_svd$v
+rownames(Ucca) <- cca_x_vars
+rownames(Vcca) <- cca_y_vars
+colnames(Ucca) <- colnames(Vcca) <- paste0("CCA", seq_along(rho))
+Acca <- Xcca %*% Ucca
+Bcca <- Ycca %*% Vcca
+cc <- cancor(Xcca, Ycca)
+c(Cancor_error = max(abs(cc$cor - rho)),
+  X_score_covariance_error = max(abs(cov(Acca) - diag(length(rho)))),
+  Y_score_covariance_error = max(abs(cov(Bcca) - diag(length(rho)))),
+  Cross_score_error = max(abs(cor(Acca, Bcca) - diag(rho))))
+cca_summary <- data.frame(Pair = seq_along(rho), Correlation = rho,
+                          Squared_correlation = rho^2)
+kable(cca_summary, digits = 4, caption = "Canonical correlations")
+```
+
+The whitening verification errors for the two personality blocks are approximately 3.55 x $10^{-15}$ and 4.22 x $10^{-15}$, confirming that the whitening transformations produce covariance matrices numerically equivalent to identity matrices.
+
+The canonical correlations obtained through singular value decomposition agree with those obtained using cancor(), with a maximum discrepancy of approximately 2.71 x $10^{-14}$. Furthermore, the covariance matrices of the canonical scores within each block are approximately identity matrices, while the cross-block score correlation matrix is approximately diagonal.
+
+These results verify the numerical implementation of CCA and confirm that successive canonical pairs represent distinct, uncorrelated directions within each personality block.
+
+```{r fig-cca-spectrum, fig.cap="Canonical correlation spectrum."}
+ggplot(cca_summary, aes(Pair, Correlation)) + geom_line() + geom_point() +
+  scale_x_continuous(breaks = seq_along(rho)) +
+  labs(x = "Canonical pair", y = "Canonical correlation") + theme_personality
+```
+
+The canonical correlation spectrum reveals substantial multivariate associations between the Extraversion–Agreeableness block and the Neuroticism–Conscientiousness block.
+
+The first three canonical correlations are 0.8410, 0.7917, and 0.6545, indicating that several distinct linear combinations of interpersonal personality characteristics are strongly associated with corresponding combinations of emotional and self-regulatory characteristics.
+
+The squared canonical correlations indicate that the first three pairs share approximately 70.73%, 62.67%, and 42.83% of the variance in their respective paired canonical scores.
+
+The associations progressively weaken across subsequent canonical pairs. Although the fourth through eighth pairs retain non-negligible correlations, the remaining four pairs exhibit substantially weaker relationships, with canonical correlations below 0.11.
+
+The first three pairs are selected for detailed interpretation because they exhibit the strongest associations and provide a manageable representation of the leading relationships between the two personality blocks. This selection is descriptive rather than a formal determination of the number of statistically significant canonical relationships.
+
+## Leading canonical directions and loadings
+
+For descriptive interpretation, the first three pairs are displayed, while the full spectrum is reported above. Canonical weights define the linear combinations. Structure loadings are the correlations of the original facets with the scores in their own block. Squared canonical correlations describe shared variance of paired canonical scores, not the proportion of original facet variance explained by the other block.
+
+```{r cca-loadings}
+kcca <- 3
+Lxcca <- cor(Xcca, Acca)
+Lycca <- cor(Ycca, Bcca)
+kable(Ucca[, seq_len(kcca)], digits = 3, caption = "Block X canonical weights")
+kable(Vcca[, seq_len(kcca)], digits = 3, caption = "Block Y canonical weights")
+kable(Lxcca[, seq_len(kcca)], digits = 3, caption = "Block X structure loadings")
+kable(Lycca[, seq_len(kcca)], digits = 3, caption = "Block Y structure loadings")
+```
+
+Canonical weights and structure loadings provide complementary information about the estimated relationships. Canonical weights define the linear combinations of facets that maximize cross-block correlation, whereas structure loadings quantify the marginal correlations between the original facets and their corresponding canonical scores.
+
+The distinction is particularly apparent for Gregariousness in the first canonical pair. Although its canonical weight is relatively small and positive (0.100), its structure loading is substantially negative (-0.617). This difference reflects the multivariate nature of CCA, in which coefficients depend on the covariance relationships among all facets within a block.
+
+Consequently, the interpretation of the canonical dimensions is primarily based on structure loadings, while the canonical weights are retained to describe the mathematical construction of the canonical scores.
+
+**The following code generates Figure 8 in the main report, showing the structure loadings of the three leading canonical pairs for the Extraversion-Agreeableness and Neuroticism-Conscientiousness blocks.**
+
+```{r fig-cca-loadings, fig.height=7, fig.cap="Structure loadings of the leading three canonical pairs."}
+make_cca_data <- function(L, block) {
+  out <- as.data.frame(as.table(L[, seq_len(kcca), drop = FALSE]))
+  names(out) <- c("Facet", "Pair", "Loading")
+  out$Facet <- sub("_.*", "", out$Facet)
+  out$Block <- block
+  out
+}
+cca_ld <- rbind(make_cca_data(Lxcca, "E + A"), make_cca_data(Lycca, "N + C"))
+cca_ld$Facet <- factor(cca_ld$Facet, levels = rev(facet_codes))
+ggplot(cca_ld, aes(Pair, Facet, fill = Loading)) + geom_tile() +
+  facet_wrap(~Block, scales = "free_y") +
+  scale_fill_gradient2(low = "#B95D75", mid = "white", high = "#5286C4",
+                       limits = c(-1, 1)) + labs(x = NULL, y = NULL) + theme_personality
+
+ggsave("fig-cca-loading.png")
+```
+
+The first canonical pair represents a strong association between social confidence and emotional adjustment. Within the Extraversion–Agreeableness block, the canonical score is primarily characterized by negative loadings on Assertiveness (-0.904), Friendliness (-0.713), Activity Level (-0.620), and Gregariousness (-0.617), together with a positive loading on Modesty (0.599).
+
+Within the Neuroticism–Conscientiousness block, the corresponding score is characterized by positive loadings on Self-Consciousness (0.858), Depression (0.618), and Vulnerability (0.526), alongside negative loadings on Self-Efficacy (-0.651) and Achievement-Striving (-0.594).
+
+Given the positive canonical correlation of 0.8410, respondents characterized by lower social assertiveness and engagement tend to exhibit higher emotional vulnerability and lower personal efficacy along this multivariate dimension. Equivalently, higher social confidence is associated with greater personal efficacy and lower emotional distress.
+
+This pattern is consistent with the first principal component, which similarly contrasts emotional distress with personal efficacy and positive social functioning. The convergence of these findings across PCA and CCA suggests that this relationship constitutes a prominent source of variation within the observed personality structure.
+
+The second canonical pair captures an association between socially responsible behavior and behavioral regulation. The Extraversion-Agreeableness score is strongly associated with Morality (-0.881), Cooperation (-0.718), and Altruism (-0.567), while Excitement-Seeking exhibits an opposing loading (0.531).
+
+The corresponding Neuroticism–Conscientiousness score is dominated by Dutifulness (-0.945), Cautiousness (-0.702), and Self-Discipline (-0.514), with Immoderation exhibiting an opposing loading (0.461).
+
+The canonical correlation of 0.7917 indicates a strong association between these combinations of characteristics. Respondents exhibiting greater cooperative and responsibility-oriented interpersonal characteristics tend to exhibit greater behavioral restraint and dutifulness along this dimension.
+
+This relationship is consistent with the second principal component, which contrasts excitement-seeking with cautiousness, morality, and dutifulness. It also helps contextualize the substantial cross-loading of Dutifulness on both Agreeableness and Conscientiousness in the exploratory factor analysis.
+
+The third canonical pair reveals a more heterogeneous association involving interpersonal affect and emotional activation. Within the Extraversion-Agreeableness block, Cheerfulness (-0.604), Trust (-0.530), and Cooperation (-0.477) exhibit substantial negative loadings, while Activity Level exhibits a positive loading (0.442).
+
+The corresponding Neuroticism–Conscientiousness score is characterized by positive loadings on Anger (0.618), Anxiety (0.458), and Depression (0.406), alongside more moderate positive loadings on several Conscientiousness facets.
+
+The canonical correlation of 0.6545 indicates that these combinations remain substantially associated even after the first two canonical relationships have been extracted. The pattern suggests an additional dimension linking lower positive interpersonal affect with greater emotional distress and selected activation-related characteristics.
+
+However, this pair is less readily interpretable as a single psychological construct than the first two pairs. Its mixed loading structure highlights the complexity of personality interdependence and cautions against imposing overly simplified labels on empirically derived dimensions.
+
+```{r fig-cca-scores, fig.height=4, fig.cap="Paired canonical scores for the three leading associations."}
+score_data <- do.call(rbind, lapply(seq_len(kcca), function(j) {
+  data.frame(X_score = Acca[, j], Y_score = Bcca[, j],
+    Pair = paste0("Pair ", j, " (r = ", round(rho[j], 3), ")"))
+}))
+ggplot(score_data, aes(X_score, Y_score)) + geom_hex(bins = 35) +
+  facet_wrap(~Pair) + scale_fill_viridis_c(trans = "log10") +
+  labs(x = "E + A canonical score", y = "N + C canonical score", fill = "Count") +
+  theme_personality
+```
+
+Figure 12 provides a visual representation of the three leading canonical relationships. All three score distributions exhibit positive associations, with observations concentrated along an upward-sloping region.
+
+The first canonical pair displays the narrowest concentration around its positive linear relationship, consistent with its comparatively high canonical correlation of 0.8410. The second pair exhibits a similarly pronounced association, while the third pair displays greater dispersion around the dominant direction, consistent with its lower correlation of 0.6545.
+
+The relationships appear broadly continuous rather than being driven exclusively by a small number of isolated observations. Nevertheless, the visible dispersion demonstrates that the associations are not deterministic and that substantial individual variation remains within each canonical relationship.
+
+Together, the canonical score distributions and structure loadings provide complementary evidence that the two personality blocks exhibit several meaningful and interpretable multivariate relationships.
+
+# Held-out CCA validation
+
+The discovery scaling and canonical directions are fixed when applied to the validation respondents. Comparing correlations of the corresponding score pairs evaluates whether the associations persist in a disjoint sample. This is internal reproducibility, not external replication.
+
+```{r cca-heldout}
+Xcca_valid <- X_valid0[, cca_x_vars, drop = FALSE]
+Ycca_valid <- X_valid0[, cca_y_vars, drop = FALSE]
+Acca_valid <- Xcca_valid %*% Ucca
+Bcca_valid <- Ycca_valid %*% Vcca
+rho_valid <- diag(cor(Acca_valid, Bcca_valid))
+validation_table <- data.frame(Pair = seq_along(rho), Discovery = rho,
+                               Held_out = rho_valid, Difference = rho_valid - rho)
+kable(validation_table, digits = 4, caption = "Fixed-direction held-out canonical correlations")
+```
+
+```{r cca-validation-refit}
+# Independent CCA on the held-out respondents, for correlation comparison.
+# cancor centers each block internally; correlation is invariant to scaling.
+cc_valid <- cancor(Xcca_valid, Ycca_valid)
+kable(data.frame(Pair = seq_along(rho), Discovery = rho,
+                 Held_out_fixed = rho_valid, Validation_refit = cc_valid$cor),
+      digits = 4, caption = "Discovery, fixed projection and independent CCA")
+```
+
+```{r cca-loading-stability}
+# scores from the independently fitted validation CCA
+A_refit <- Xcca_valid %*% cc_valid$xcoef
+B_refit <- Ycca_valid %*% cc_valid$ycoef
+
+# validation structure loadings
+Lx_refit <- cor(Xcca_valid, A_refit)
+Ly_refit <- cor(Ycca_valid, B_refit)
+
+# align the arbitrary sign of each canonical pair
+for (j in seq_len(kcca)) {
+  agreement <- sum(Lxcca[, j] * Lx_refit[, j]) +
+    sum(Lycca[, j] * Ly_refit[, j])
+
+  if (agreement < 0) {
+    Lx_refit[, j] <- -Lx_refit[, j]
+    Ly_refit[, j] <- -Ly_refit[, j]
+  }
+}
+```
+
+```{r loading-alignment}
+loading_stability <- data.frame(
+  Pair = seq_len(kcca),
+
+  X_mean_abs_difference = colMeans(abs(
+    Lxcca[, 1:kcca] - Lx_refit[, 1:kcca]
+  )),
+
+  Y_mean_abs_difference = colMeans(abs(
+    Lycca[, 1:kcca] - Ly_refit[, 1:kcca]
+  )),
+
+  X_max_abs_difference = apply(abs(
+    Lxcca[, 1:kcca] - Lx_refit[, 1:kcca]
+  ), 2, max),
+
+  Y_max_abs_difference = apply(abs(
+    Lycca[, 1:kcca] - Ly_refit[, 1:kcca]
+  ), 2, max)
+)
+
+kable(loading_stability, digits = 4,
+      caption = "Canonical structure loading stability")
+```
+
+
+```{r cca-pair-correspondence}
+# Check correspondence of leading canonical pairs
+discovery_loadings <- rbind(
+  Lxcca[, seq_len(kcca)],
+  Lycca[, seq_len(kcca)]
+)
+
+validation_loadings <- rbind(
+  Lx_refit[, seq_len(kcca)],
+  Ly_refit[, seq_len(kcca)]
+)
+
+pair_agreement <- cor(
+  discovery_loadings,
+  validation_loadings
+)
+
+rownames(pair_agreement) <- paste0(
+  "Discovery ", seq_len(kcca)
+)
+
+colnames(pair_agreement) <- paste0(
+  "Validation ", seq_len(kcca)
+)
+
+kable(
+  pair_agreement,
+  digits = 4,
+  caption = "Correspondence of canonical loading patterns"
+)
+```
+
+```{r cca-validation-summary}
+# Summarize the internal validation of the three leading
+# canonical pairs for Table 5 in the main report.
+
+leading_pairs <- 1:3
+
+cca_validation_summary <- data.frame(
+  Pair = paste0("CCA", leading_pairs),
+  Discovery = rho[leading_pairs],
+  `Held-out` = rho_valid[leading_pairs],
+  Refit = cc_valid$cor[leading_pairs],
+  `Loading agreement` = diag(pair_agreement)[leading_pairs],
+  check.names = FALSE
+)
+
+kable(
+  cca_validation_summary,
+  digits = 4,
+  row.names = FALSE,
+  caption = "Internal validation of the leading canonical associations."
+)
+```
+
+The summary table consolidates the discovery correlations, fixed-direction held-out correlations, independently refitted correlations, and corresponding structure-loading agreement for the three leading canonical pairs. This table directly reproduces Table 5 in the main report.
+
+```{r fig-cca-loading-stability, fig.width=8, fig.height=4, fig.cap="Agreement between discovery and independently refitted validation structure loadings."}
+stability_plot <- do.call(
+  rbind,
+  lapply(seq_len(kcca), function(j) {
+    data.frame(
+      Pair = paste("CCA", j),
+      Block = rep(c("E-A", "N-C"), each = 12),
+      Discovery = c(Lxcca[, j], Lycca[, j]),
+      Validation = c(Lx_refit[, j], Ly_refit[, j])
+    )
+  })
+)
+
+ggplot(
+  stability_plot,
+  aes(Discovery, Validation, colour = Block)
+) +
+  geom_abline(
+    intercept = 0,
+    slope = 1,
+    linetype = "dashed",
+    colour = "grey50"
+  ) +
+  geom_point(size = 2.3, alpha = .8) +
+  facet_wrap(~Pair) +
+  coord_equal(
+    xlim = c(-1, 1),
+    ylim = c(-1, 1)
+  ) +
+  scale_colour_manual(
+    values = c("E-A" = "#5286C4",
+               "N-C" = "#B95D75")
+  ) +
+  labs(
+    x = "Discovery structure loading",
+    y = "Validation structure loading",
+    colour = "Personality block"
+  ) +
+  theme_personality
+
+ggsave("fig-cca-loading-stability.png")
+```
+
+The held-out validation results demonstrate a high degree of internal reproducibility in the estimated canonical associations. When the discovery-sample scaling parameters and canonical directions are applied to the 43,617 validation respondents, the first three canonical correlations are 0.8416, 0.7930, and 0.6552, respectively.
+
+These values closely correspond to the original discovery correlations of 0.8410, 0.7917, and 0.6545. The absolute differences for the three leading pairs are all below 0.0014, indicating that the strength of the leading associations is maintained among respondents who were not involved in estimating the canonical directions.
+
+Furthermore, independently refitting CCA within the validation sample produces leading correlations of 0.8419, 0.7933, and 0.6554. The close agreement between the discovery estimates, fixed-direction validation estimates, and independently optimized validation estimates suggests that the observed canonical associations are not merely artifacts of optimization within the discovery sample.
+
+Across all twelve pairs, the largest absolute difference between discovery and fixed-direction validation correlations is approximately 0.0143. The weaker canonical associations exhibit somewhat greater relative variability, although the overall correlation spectrum remains similar.
+
+These results provide evidence that the strength of the estimated cross-block relationships is internally reproducible within the available dataset. However, because both samples originate from the same underlying respondent pool, this validation does not establish external generalizability, temporal stability, or reproducibility across different cultural populations. In addition to comparing canonical correlation magnitudes, the independently refitted structure loadings are compared after aligning the signs of the leading canonical pairs. This evaluates whether the composition of the associations is reproducible, rather than only their overall strength.
+
+# Overall Synthesis
+
+## Convergence of evidence for five dimensions
+
+The PCA and EFA results provide complementary evidence supporting a five-dimensional representation of personality. PCA identifies a pronounced decline in eigenvalues after the fifth component, with the first five components accounting for approximately two-thirds of total standardized variance. Similarly, the EFA fit curve exhibits a noticeable reduction in marginal improvement beyond five factors.
+
+Although the two methods address different statistical objectives, their convergence suggests that five dimensions provide a defensible representation of the dominant personality structure. However, neither method establishes that all meaningful personality variation can be reduced to exactly five dimensions.
+
+The remaining PCA reconstruction error and the continued improvement of higher-dimensional factor models indicate that additional dimensions capture finer patterns of variation that are not represented by the broad five-dimensional framework.
+
+## Recoverability does not imply distinctness
+
+The rotated factor solutions demonstrate that the theoretical Big Five domains are largely recoverable from the empirical correlation structure. In particular, the oblimin solution achieves 93.3% correspondence between the theoretical facet assignments and their dominant empirical factors.
+
+Nevertheless, high theoretical correspondence coexists with substantial cross-loadings. Approximately 43.3% of facets exhibit meaningful associations with more than one factor under the specified loading criterion. Several facets, including Activity Level, Emotionality, Self-Consciousness, and Dutifulness, illustrate the ambiguity of the boundaries between theoretical domains.
+
+The results therefore distinguish the existence of recognizable personality dimensions from the stronger assumption that these dimensions are completely isolated. The Big Five framework appears to organize personality variation effectively, but individual characteristics may participate in multiple dimensions simultaneously.
+
+## Complementary perspectives on personality interdependence
+
+EFA and CCA provide complementary but mathematically distinct perspectives on personality interdependence. The oblique factor model estimates correlations among broad common factors, whereas CCA identifies linear combinations of observed facets that maximize associations between two predefined personality blocks.
+
+The relatively modest factor correlations suggest that the estimated broad personality dimensions remain distinguishable under the selected oblique factor model. Separately, the leading canonical correlations demonstrate that specific combinations of interpersonal, emotional, and self-regulatory characteristics exhibit substantial multivariate associations.
+
+However, the magnitudes of these correlations are not directly comparable. Because canonical directions are explicitly optimized to maximize cross-block correlation, larger canonical correlations do not necessarily indicate stronger interdependence at the facet level than at the latent-factor level.
+
+The substantive contribution of CCA therefore lies in identifying which combinations of personality characteristics are associated across the two blocks, rather than establishing that these associations are stronger than correlations among the common factors.
+
+Together, the two methods provide complementary evidence concerning the organization and interconnectedness of personality characteristics without requiring their correlation magnitudes to be interpreted on an equivalent basis.
+
+## Recurring patterns across analytical methods
+
+Two recurring patterns are particularly evident across the analyses.
+
+The first concerns the relationship between social confidence, emotional adjustment, and personal efficacy. PC1 contrasts Depression, Vulnerability, and Self-Consciousness with Self-Efficacy and Friendliness. A closely related pattern emerges in the first canonical pair, while the oblique factor solution identifies negative relationships between Neuroticism and both Extraversion and Conscientiousness.
+
+The second concerns the relationship between social responsibility and behavioral regulation. PC2 contrasts Excitement-Seeking with Cautiousness, Morality, Dutifulness, and Cooperation. The second canonical pair exhibits a similar pattern, while the EFA results identify substantial overlap between Agreeableness and Conscientiousness facets, particularly Dutifulness.
+
+The recurrence of these patterns across methods with different mathematical objectives provides converging evidence for their relevance within the observed dataset. However, because all methods analyze the same underlying personality measurements, this convergence should not be interpreted as independent external replication.
+
+# Limitations and Future Directions
+
+The sample is subject to several potential sources of selection bias. First, participation was voluntary and conducted online, rather than through probability-based sampling. Individuals with internet access and an interest in personality assessment may differ systematically from the broader population.
+
+Second, the supplied dataset includes only respondents who completed all 300 questionnaire items. Completion of a lengthy questionnaire may itself be associated with motivation, persistence, or personality characteristics such as conscientiousness. Consequently, complete-case selection may affect not only the demographic composition of the sample but also the estimated covariance structure. The magnitude and direction of this potential bias cannot be determined from the supplied dataset alone.
+
+Third, the responses were collected between 2001 and 2011. Changes in internet accessibility, online participation, and the demographic composition of internet users limit the extent to which the findings can be generalized to contemporary populations.
+
+These concerns are particularly relevant because the present study examines relationships among personality facets rather than population means alone. Selection processes may influence the correlation structure on which PCA, EFA, and CCA are based. Although the large sample provides substantial statistical information, sample size alone does not eliminate systematic selection bias.
+
+Finally, the discovery and validation samples share the same underlying recruitment and completion mechanisms. Therefore, internal reproducibility should not be interpreted as evidence that these sampling limitations have been overcome.
+
+Beyond sampling considerations, the IPIP-NEO-300 was explicitly constructed to measure the Big Five. Recovering five recognizable dimensions therefore provides evidence of correspondence with the intended measurement structure rather than an independent discovery of the five-factor taxonomy.
+
+The reliance on self-reported personality characteristics introduces additional measurement limitations. Observed covariance may reflect substantive personality relationships, social desirability, response tendencies, or shared measurement influences that cannot be separated using the available data.
+
+Furthermore, the bounded and sometimes asymmetric facet distributions suggest that the Gaussian assumptions underlying maximum likelihood factor analysis should be regarded as approximations. The five-factor representation should also be understood as a parsimonious model rather than an exhaustive description of personality variation.
+
+The CCA analysis excludes Openness and examines relationships between two predefined personality blocks. Consequently, its findings do not describe the complete dependence structure among all five personality domains.
+
+Finally, internal CCA validation does not establish the reproducibility of the PCA or EFA solutions, measurement invariance across demographic groups, longitudinal personality stability, or external generalizability. Future research could investigate these questions using independently recruited samples, repeated measurements, and alternative personality instruments.
+
+# Conclusion
+
+This study investigated the dimensionality, theoretical correspondence, and interdependence of personality characteristics using principal component analysis, exploratory factor analysis, and canonical correlation analysis.
+
+The results provide complementary evidence supporting the Big Five as a meaningful and parsimonious representation of personality. Five principal components account for 66.63% of total standardized facet variance, while the exploratory factor analysis identifies a noticeable reduction in marginal model-fit improvement beyond five common factors. Furthermore, the oblique five-factor solution recovers the theoretical domain membership of 28 out of 30 personality facets.
+
+However, the empirical recovery of five recognizable dimensions does not imply that personality is fully described by five independent constructs. Approximately one-third of standardized variance remains outside the five-component PCA representation, several facets exhibit relatively low communalities, and 13 facets display substantial cross-loadings in the oblique factor solution.
+
+Canonical correlation analysis further demonstrates that interpersonal, emotional, and self-regulatory characteristics exhibit meaningful multivariate interdependence. The three leading canonical correlations of 0.841, 0.792, and 0.654 reveal substantial relationships between selected combinations of personality facets, with these associations remaining closely reproducible in held-out respondents.
+
+Taken together, the findings suggest that the Big Five are empirically recognizable but not perfectly distinct. Rather than representing five isolated categories of human characteristics, they provide a broad organizational framework within which personality traits remain partially interconnected and individual facets retain meaningful unique variation.
