@@ -1,0 +1,20 @@
+# Private respondent data and generated local files
+/private-data/*
+!/private-data/README.md
+*.RData
+*.rdata
+*.Rhistory
+*.rds
+*.Rproj.user/
+.Rproj.user/
+.Ruserdata
+*.ipynb_checkpoints/
+__pycache__/
+.venv/
+.DS_Store
+Thumbs.db
+/scripts/fig-*.png
+/scripts/personality-analysis.html
+/scripts/personality-analysis.pdf
+/scripts/personality-analysis_files/
+/scripts/personality-analysis_cache/
